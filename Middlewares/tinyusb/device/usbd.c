@@ -991,7 +991,14 @@ static bool process_control_request(uint8_t rhport, tusb_control_request_t const
           case TUSB_REQ_SET_FEATURE: {
             if ( TUSB_REQ_FEATURE_EDPT_HALT == p_request->wValue ) {
               if ( TUSB_REQ_CLEAR_FEATURE ==  p_request->bRequest ) {
-                usbd_edpt_clear_stall(rhport, ep_addr);
+                // NEURO N6 LOCAL PATCH (clear halt): a host also clears pipes that are not
+                // halted, as Windows does on a pipe reset. A transfer may still be armed, so
+                // only the data toggle is reset and the busy flag is kept.
+                if ( usbd_edpt_stalled(rhport, ep_addr) ) {
+                  usbd_edpt_clear_stall(rhport, ep_addr);
+                } else {
+                  dcd_edpt_clear_stall(rhport, ep_addr);
+                }
               }else {
                 usbd_edpt_stall(rhport, ep_addr);
               }

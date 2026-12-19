@@ -206,8 +206,10 @@ int32_t LEPTON_VoSPI_Init(LEPTON_VoSPI_t *pParser);
   * @param  pRecognised Well-formed, in-sequence packets, fillers included, or NULL.
   *                     Packet 0 counts only once packet 1 follows (a line held low reads
   *                     as packet 0): a block may count one short, the next one over.
-  * @note   Packets are checked by ID and sequence, not CRC. Judge health by the
-  *         recognised count, not frames: the part can send only fillers for seconds.
+  * @note   Packets are checked by ID and sequence, not CRC. Judge health by
+  *         SegmentsParsed and FillersSeen, not frames or the recognised count: the part
+  *         can send only fillers for seconds, and out of step most packets still look
+  *         well formed.
   * @retval 1 if a frame completed, 0 if not, LEPTON_WRONG_PARAM for a NULL argument.
   */
 int32_t LEPTON_VoSPI_Parse(LEPTON_VoSPI_t *pParser, const uint8_t *pBlock,

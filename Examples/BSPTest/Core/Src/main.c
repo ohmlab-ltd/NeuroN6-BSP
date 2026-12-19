@@ -4756,7 +4756,7 @@ static void cmd_bkpclr(void)
 
 /* The Lepton video parser, fed packets built here (no camera): a whole frame
  * of four segments with fillers, then what a dead or broken stream feeds it.
- * Judged as the thermal module judges: frames, and well-formed packets. */
+ * Judged by frames and well-formed packets. */
 static LEPTON_VoSPI_t VospiParser;
 
 static void vospi_packet(uint8_t *pPacket, uint32_t Id, uint16_t Value)

@@ -31,10 +31,9 @@
 
 #define THERMAL_PRESCALER_NBR       8U
 
-/* A half that is 9/10 well-formed packets is progress even with no image: the camera
- * can send only fillers for seconds (settling, FFC, radiometry set-up). */
-#define THERMAL_PROGRESS_NUMERATOR  9U
-#define THERMAL_PROGRESS_DENOMINATOR 10U
+/* Packets out of step before a restart, at least: in a small buffer a segment spans
+ * several halves. */
+#define THERMAL_OUT_OF_STEP_MIN_PACKETS (8U * LEPTON_PACKETS_PER_SEGMENT)
 
 static LEPTON_Object_t Thermal_Lepton;
 static LEPTON_VoSPI_t Thermal_Parser;
@@ -63,7 +62,7 @@ static uint32_t Thermal_Restarts;
 static volatile uint32_t Thermal_SpiErrors;
 static volatile uint32_t Thermal_LastSpiError;
 static uint32_t Thermal_ProgressTick;             /* Tick of the last progress */
-static uint32_t Thermal_BadHalves;                /* Mostly malformed halves in a row */
+static uint32_t Thermal_BadHalves;                /* Halves out of step in a row */
 static uint32_t Thermal_SckHz;
 static uint32_t Thermal_KernelHz;
 
@@ -962,7 +961,8 @@ int32_t BSP_THERMAL_GetFrame(uint32_t Instance, uint16_t *pFrame, uint32_t Timeo
     {
       const uint32_t half_bytes = Thermal_BufferBytes / 2U;
       const uint8_t *half;
-      uint32_t recognised = 0U;
+      uint32_t segments;
+      uint32_t fillers;
       int32_t  parsed;
 
       /* Two halves behind: the half due next has been overwritten. */
@@ -971,36 +971,46 @@ int32_t BSP_THERMAL_GetFrame(uint32_t Instance, uint16_t *pFrame, uint32_t Timeo
         Thermal_Overruns++;
         Thermal_HalvesConsumed = produced - 1U;
         (void)LEPTON_VoSPI_Reset(&Thermal_Parser);
+        Thermal_BadHalves = 0U;
       }
 
       half = &Thermal_Buffer[(Thermal_HalvesConsumed % 2U) * half_bytes];
 
       Thermal_InvalidateHalf(half, half_bytes);
 
+      segments = Thermal_Parser.SegmentsParsed;
+      fillers = Thermal_Parser.FillersSeen;
       parsed = LEPTON_VoSPI_Parse(&Thermal_Parser, half, Thermal_PacketsPerHalf,
-                                  pFrame, &recognised);
+                                  pFrame, NULL);
 
       /* Again after the parse: a delayed parse may have read a half being rewritten. */
       if (((uint32_t)Thermal_HalvesProduced - Thermal_HalvesConsumed) > 1U)
       {
         Thermal_Overruns++;
         (void)LEPTON_VoSPI_Reset(&Thermal_Parser);
+        Thermal_BadHalves = 0U;
         Thermal_HalvesConsumed++;
         continue;
       }
 
       Thermal_HalvesConsumed++;
 
-      /* Progress, image or not: see THERMAL_PROGRESS_NUMERATOR. */
-      if (recognised >= ((Thermal_PacketsPerHalf * THERMAL_PROGRESS_NUMERATOR) /
-                         THERMAL_PROGRESS_DENOMINATOR))
+      /* In step, a half completes a segment or is all fillers, which the camera can send
+       * for seconds. Out of step, most packets can still look well formed, and a small
+       * half can look all fillers, so only a segment clears the count. */
+      if (Thermal_Parser.SegmentsParsed != segments)
+      {
+        Thermal_ProgressTick = (uint32_t)BSP_GetTick();
+        Thermal_BadHalves = 0U;
+      }
+      else if ((Thermal_Parser.FillersSeen - fillers) == Thermal_PacketsPerHalf)
       {
         Thermal_ProgressTick = (uint32_t)BSP_GetTick();
       }
-
-      /* Mostly malformed: out of step (see BSP_THERMAL_RESYNC_BAD_HALVES). */
-      Thermal_BadHalves = (recognised < (Thermal_PacketsPerHalf / 2U))
-                          ? (Thermal_BadHalves + 1U) : 0U;
+      else
+      {
+        Thermal_BadHalves++;
+      }
 
       if (parsed == 1)
       {
@@ -1013,11 +1023,12 @@ int32_t BSP_THERMAL_GetFrame(uint32_t Instance, uint16_t *pFrame, uint32_t Timeo
       }
     }
 
-    /* An SPI error, a stall or a run of malformed halves needs a restart. Judged after
+    /* An SPI error, a stall or a run of halves out of step needs a restart. Judged after
      * the backlog is parsed, so a slow caller's absence is not taken for a stall. */
     if ((Thermal_SpiErrors != 0U) ||
         (((uint32_t)BSP_GetTick() - Thermal_ProgressTick) > BSP_THERMAL_STALL_TIMEOUT_MS) ||
-        (Thermal_BadHalves >= BSP_THERMAL_RESYNC_BAD_HALVES))
+        ((Thermal_BadHalves >= BSP_THERMAL_RESYNC_BAD_HALVES) &&
+         ((Thermal_BadHalves * Thermal_PacketsPerHalf) >= THERMAL_OUT_OF_STEP_MIN_PACKETS)))
     {
 #if (BSP_THERMAL_AUTO_RESYNC == 1U)
       status = Thermal_CaptureStart();

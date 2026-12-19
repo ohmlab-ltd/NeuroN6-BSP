@@ -64,7 +64,7 @@ VFBGA264. Some peripherals have no pin here, and PD3 is shared:
 | `neuron6_motion_sensor` | LSM6DSL, MMC5603NJ | ST motion-sensor API |
 | `neuron6_ranging_sensor` | VL53L1CB time of flight | ST ranging API; single ranging, ROI, 16-zone grid |
 | `neuron6_ranging_vl53l5cx` | VL53L5CX time of flight on ST's B-CAMS-IMX module | ST's ultra lite driver; 4 x 4 zones at up to 60 Hz, 8 x 8 at up to 15 Hz; its firmware loads at each start, about 3 s |
-| `neuron6_thermal` | FLIR Lepton 3.1R | 160x120 radiometric video on SPI1 |
+| `neuron6_thermal` | FLIR Lepton 3.1R or 3.5 | 160x120 radiometric video on SPI1 |
 | `neuron6_camera` | OV5640 over CSI-2, three DCMIPP pipes | Continuous and snapshot; any sensor through `BSP_CAMERA_RegisterSensor` |
 | `neuron6_camera_vd65g4`, `_vd66gy` | Global-shutter sensors | Registered through the camera module |
 | `neuron6_camera_imx335` | Sony IMX335 on ST's B-CAMS-IMX module | 5 MP RAW10 at 1600 Mbps a lane; exposure from `neuron6_camera_ae` |

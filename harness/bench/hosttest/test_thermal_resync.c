@@ -17,14 +17,17 @@
  * and IDLE_ENOUGH_MS, with the chip select high; discard
  * packets alone, for seconds, never restart capture; a stream gone
  * malformed restarts it after BSP_THERMAL_RESYNC_BAD_HALVES halves, long
- * before the stall timeout, and not after one fewer; a good half starts the
- * count again; the boundary at half the packets well formed; a stream too
- * poor to count as progress but not poor enough to count as lost, restarted
- * at the stall timeout; a line held low, restarted at the count rather than
- * the stall timeout; an interrupt too late for both halves' events, after
- * which the halves read are still the ones completed; a budget over 2^31 ms
- * waited out rather than ended at once; and a camera powered off after Init,
- * which the next Init powers up again. */
+ * before the stall timeout, and not after one fewer; a completed segment starts
+ * the count again and a half of discards does not; one packet short of all
+ * discards counts as out of step; video
+ * in step, clean or with a damaged packet in every half, never restarts; a
+ * stream out of step whose packets mostly or all look well formed, restarted
+ * at the count; the smallest buffers, in step and out; a transfer that stops
+ * announcing halves, restarted at the stall timeout; a line held low,
+ * restarted at the count; an interrupt too late for both halves' events,
+ * after which the halves read are still the ones completed; a budget over
+ * 2^31 ms waited out rather than ended at once; and a camera powered off
+ * after Init, which the next Init powers up again. */
 #include <stdio.h>
 #include <string.h>
 
@@ -123,6 +126,80 @@ static void half_zero(void)
   (void)BSP_THERMAL_GetFrame(0, frame, 0U);
 }
 
+/* Video as the camera sends it, read faster than it makes lines: every third
+ * packet a discard, the rest segments 1 to 4 then two of segment 0. */
+static uint32_t stream_packet;
+static uint32_t stream_number;
+static uint32_t stream_segment;
+
+static void stream_reset(void)
+{
+  stream_packet = 0U;
+  stream_number = 0U;
+  stream_segment = 1U;
+}
+
+static void stream_next(uint8_t *packet)
+{
+  (void)memset(packet, 0x75, BSP_THERMAL_PACKET_BYTES);
+  if ((stream_packet++ % 3U) == 2U)
+  {
+    packet[0] = 0x0FU;
+    packet[1] = 0x00U;
+    return;
+  }
+  packet[0] = (stream_number == 20U)
+              ? (uint8_t)(((stream_segment <= 4U) ? stream_segment : 0U) << 4) : 0U;
+  packet[1] = (uint8_t)stream_number;
+  if (++stream_number == 60U)
+  {
+    stream_number = 0U;
+    stream_segment = (stream_segment % 6U) + 1U;
+  }
+}
+
+/* The kinds of half the video tests send. */
+#define IN_STEP    0   /* the camera's video                                  */
+#define NOISY      1   /* the same, with one header damaged in each half       */
+#define SHIFTED    2   /* well-formed packets, but never in sequence for long  */
+
+/* The next half of Packets packets in a buffer of two, then the read.
+ * Returns the read's status. */
+static int32_t video_half(int kind, uint32_t packets)
+{
+  uint8_t *base;
+
+  if (captures != started)
+  {
+    started = captures;
+    produced = 0U;
+  }
+  base = &capture_buffer[(produced % 2U) * packets * BSP_THERMAL_PACKET_BYTES];
+  for (uint32_t i = 0U; i < packets; i++)
+  {
+    stream_next(&base[i * BSP_THERMAL_PACKET_BYTES]);
+    if ((kind == SHIFTED) && (stream_number == 40U))
+    {
+      stream_number = 0U;
+    }
+  }
+  if (kind == NOISY)
+  {
+    base[0] = 0x71U;                     /* once a half, so a segment survives */
+  }
+  produced++;
+  now += HALF_MS;
+  if ((produced % 2U) == 1U)
+  {
+    HAL_SPI_RxHalfCpltCallback(&link);
+  }
+  else
+  {
+    HAL_SPI_RxCpltCallback(&link);
+  }
+  return BSP_THERMAL_GetFrame(0, frame, 0U);
+}
+
 /* A camera booted, its video started, and the first read, which starts the
  * transfer. */
 static void start_video(void)
@@ -180,46 +257,151 @@ static void bad_run(uint32_t good, uint32_t count, int restarts)
   }
 }
 
-/* Bad halves, broken by one good half before they reach the count. */
+/* Bad halves, broken by a half that completes a segment before they reach
+ * the count: the count starts again. */
 static void interrupted(void)
 {
   start_video();
+  stream_reset();
   for (uint32_t n = 0U; n < (BSP_THERMAL_RESYNC_BAD_HALVES - 1U); n++)
   {
     half(0U);
   }
-  half(PER_HALF);
+  (void)video_half(IN_STEP, PER_HALF);
   for (uint32_t n = 0U; n < (BSP_THERMAL_RESYNC_BAD_HALVES - 1U); n++)
   {
     half(0U);
   }
-  CHECK(captures == 1, "bad halves broken by a good one: %d restarts", captures - 1);
+  CHECK(captures == 1, "bad halves broken by a segment: %d restarts", captures - 1);
   half(0U);
-  CHECK(captures == 2, "the count after a good half: %d restarts", captures - 1);
+  CHECK(captures == 2, "the count after a segment: %d restarts", captures - 1);
   if (captures == 2)
   {
-    check_idle("restart after a good half");
+    check_idle("restart after a segment");
   }
 }
 
-/* Six in ten packets well formed: not progress, which wants nine in ten, and
- * not lost, which wants under half. Restarted only at the stall timeout. */
-static void middling(void)
+/* Bad halves between halves of discards, as a stream out of step can read in
+ * the camera's gaps: the discards keep the stream alive but do not clear the
+ * count. */
+static void between_discards(void)
 {
-  const uint32_t good = (PER_HALF * 6U) / 10U;
-  uint32_t       elapsed = 0U;
+  start_video();
+  for (uint32_t n = 0U; n < BSP_THERMAL_RESYNC_BAD_HALVES; n++)
+  {
+    CHECK(captures == 1, "bad halves between discards: restarted after %lu", (unsigned long)n);
+    half(PER_HALF);
+    half(0U);
+  }
+  CHECK(captures == 2, "bad halves between discards: %d restarts, 1 expected", captures - 1);
+}
+
+/* Seconds of video in step: frames delivered and never a restart. */
+static void video_in_step(int kind, int frames_wanted)
+{
+  int frames = 0;
 
   start_video();
-  while ((captures == 1) && (elapsed < (BSP_THERMAL_STALL_TIMEOUT_MS + 500U)))
+  stream_reset();
+  for (uint32_t ms = 0U; ms < 5000U; ms += HALF_MS)
   {
-    half(good);
-    elapsed += HALF_MS;
+    if (video_half(kind, PER_HALF) == BSP_ERROR_NONE)
+    {
+      frames++;
+    }
   }
-  CHECK(captures == 2, "a middling stream was not restarted in %lu ms", (unsigned long)elapsed);
-  CHECK(elapsed > BSP_THERMAL_STALL_TIMEOUT_MS, "a middling stream restarted after %lu ms",
-        (unsigned long)elapsed);
-  CHECK(elapsed <= (BSP_THERMAL_STALL_TIMEOUT_MS + (2U * HALF_MS)),
-        "a middling stream restarted after %lu ms", (unsigned long)elapsed);
+  CHECK(captures == 1, "video of kind %d in step: %d restarts", kind, captures - 1);
+  CHECK(frames >= frames_wanted, "video of kind %d in step: %d frames, %d expected", kind,
+        frames, frames_wanted);
+}
+
+/* Out of step with every packet well formed: restarted at the count, and the
+ * video after the restart delivers a frame. */
+static void shifted(void)
+{
+  int frames = 0;
+
+  start_video();
+  stream_reset();
+  for (uint32_t n = 0U; n < (BSP_THERMAL_RESYNC_BAD_HALVES - 1U); n++)
+  {
+    (void)video_half(SHIFTED, PER_HALF);
+  }
+  CHECK(captures == 1, "well formed out of step: %d restarts before the count", captures - 1);
+  (void)video_half(SHIFTED, PER_HALF);
+  CHECK(captures == 2, "well formed out of step: %d restarts at the count", captures - 1);
+  stream_reset();
+  for (uint32_t n = 0U; n < 12U; n++)
+  {
+    if (video_half(IN_STEP, PER_HALF) == BSP_ERROR_NONE)
+    {
+      frames++;
+    }
+  }
+  CHECK(captures == 2, "restarted %d times more once in step", captures - 2);
+  CHECK(frames > 0, "no frame after the restart");
+}
+
+/* Two halves of Packets packets each, fewer than a segment: video in step is
+ * never restarted, and out of step it is, long before the stall timeout. */
+static void small_buffer(uint32_t packets)
+{
+  const uint32_t bytes = 2U * packets * BSP_THERMAL_PACKET_BYTES;
+  const uint32_t halves = 6000U / packets;
+  uint32_t n;
+  int      frames = 0;
+
+  for (int kind = IN_STEP; kind <= SHIFTED; kind += (SHIFTED - IN_STEP))
+  {
+    (void)BSP_THERMAL_DeInit(0);
+    (void)BSP_THERMAL_PowerOff(0);
+    fake_reset(1000U);
+    CHECK(BSP_THERMAL_Init(0) == BSP_ERROR_NONE, "Init");
+    CHECK(BSP_THERMAL_VideoStart(0, video, bytes) == BSP_ERROR_NONE, "VideoStart of %u bytes",
+          (unsigned)bytes);
+    (void)BSP_THERMAL_GetFrame(0, frame, 0U);
+    started = captures;
+    produced = 0U;
+    stream_reset();
+    for (n = 0U; (n < halves) && (captures == 1); n++)
+    {
+      if (video_half(kind, packets) == BSP_ERROR_NONE)
+      {
+        frames++;
+      }
+      now -= HALF_MS - 1U;               /* these halves take about 1 ms */
+    }
+    if (kind == IN_STEP)
+    {
+      CHECK(captures == 1, "halves of %u packets in step: restarted after %u",
+            (unsigned)packets, (unsigned)n);
+      CHECK(frames > 5, "halves of %u packets in step: %d frames", (unsigned)packets, frames);
+    }
+    else
+    {
+      CHECK(captures == 2, "halves of %u packets out of step: never restarted", (unsigned)packets);
+      CHECK((n * packets) <= 600U, "halves of %u packets out of step: restarted after %u packets",
+            (unsigned)packets, (unsigned)(n * packets));
+    }
+  }
+}
+
+/* A transfer that announces nothing: restarted at the stall timeout. */
+static void stalled(void)
+{
+  uint32_t began;
+
+  start_video();
+  half(PER_HALF);
+  began = now;
+  while ((captures == 1) && ((now - began) < (BSP_THERMAL_STALL_TIMEOUT_MS + 500U)))
+  {
+    now += HALF_MS;
+    (void)BSP_THERMAL_GetFrame(0, frame, 0U);
+  }
+  CHECK(captures == 2, "a transfer that stopped was not restarted");
+  CHECK((now - began) > BSP_THERMAL_STALL_TIMEOUT_MS, "a transfer that stopped restarted after "
+        "%lu ms", (unsigned long)(now - began));
   if (captures == 2)
   {
     check_idle("restart at the stall timeout");
@@ -333,15 +515,23 @@ int main(void)
         "the count takes %lu ms, no sooner than the stall timeout",
         (unsigned long)(BSP_THERMAL_RESYNC_BAD_HALVES * HALF_MS));
 
-  /* The boundary: half the packets well formed is not lost, one fewer is. */
-  bad_run(PER_HALF / 2U, BSP_THERMAL_RESYNC_BAD_HALVES, 0);
-  bad_run((PER_HALF / 2U) - 1U, BSP_THERMAL_RESYNC_BAD_HALVES, 1);
+  /* Mostly discards is as lost as none: 6 in 10, and all but one. */
+  bad_run((PER_HALF * 6U) / 10U, BSP_THERMAL_RESYNC_BAD_HALVES - 1U, 0);
+  bad_run((PER_HALF * 6U) / 10U, BSP_THERMAL_RESYNC_BAD_HALVES, 1);
+  bad_run(PER_HALF - 1U, BSP_THERMAL_RESYNC_BAD_HALVES - 1U, 0);
+  bad_run(PER_HALF - 1U, BSP_THERMAL_RESYNC_BAD_HALVES, 1);
 
   /* Still malformed after a restart: restarted again at the count. */
   bad_run(0U, 2U * BSP_THERMAL_RESYNC_BAD_HALVES, 2);
 
   interrupted();
-  middling();
+  between_discards();
+  video_in_step(IN_STEP, 40);
+  video_in_step(NOISY, 0);
+  shifted();
+  small_buffer(24U);
+  small_buffer(8U);
+  stalled();
   held_low();
   late_interrupt();
   long_budget();

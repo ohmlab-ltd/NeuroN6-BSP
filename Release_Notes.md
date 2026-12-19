@@ -1,5 +1,24 @@
 # Release notes
 
+## v0.2.1 (19 December 2026)
+
+Fixes for the thermal camera and for USB streaming.
+
+### Fixed
+
+- **Thermal camera, first frame:** after power-up the first frame could take over 3 s. It now arrives within about a second of the video starting.
+- **Thermal camera, lost sync:** a stream out of step is now restarted even when most of its packets look well formed. A half counts as in step only if it completes a segment or holds nothing but discard packets (`BSP_THERMAL_RESYNC_BAD_HALVES`).
+- **USB streaming:** a host opening the vendor interface could crash the vendor-streaming examples. Neuro Studio does this on Windows. Bare-metal examples dropped to the bootloader; FreeRTOS ones sent broken frames, then left the bus. Clearing a pipe that is not halted now only resets its data toggle ([Middlewares/tinyusb/README.md](Middlewares/tinyusb/README.md)).
+
+### Changed
+
+- **Lepton 3.5:** works the same as the Lepton 3.1R, with a narrower field of view (57 degrees horizontal against 95).
+- `BSP_GetVersion` reports 0.2.1.
+
+### Verification
+
+- The compile gate and host tests pass. All 76 projects build from a clean export: 72 by default, plus the 4 restricted ones.
+
 ## v0.2.0 (7 November 2026)
 
 Adds Ohm Lab's B-CAMS-IMX adapter, with a flex connector for ST's B-CAMS-IMX

@@ -327,6 +327,8 @@ static void edpt_disable(uint8_t rhport, uint8_t ep_addr, bool stall) {
 
     // Flush the FIFO, and wait until we have confirmed it cleared.
     dfifo_flush_tx(dwc2, epnum);
+    // NEURO N6 LOCAL PATCH (clear halt): nothing is left to send.
+    dwc2->diepempmsk &= ~(1u << epnum);
   } else {
     if (!edpt_is_enabled(dep) || epnum == 0) {
       // non-control not-enabled: stall if set
@@ -637,6 +639,7 @@ void dcd_edpt_close_all(uint8_t rhport) {
 
   // Disable non-control interrupt
   dwc2->daintmsk = (1 << DAINTMSK_OEPM_Pos) | (1 << DAINTMSK_IEPM_Pos);
+  dwc2->diepempmsk = 0; // as TinyUSB after 0.20
 
   for (uint8_t n = 1; n < ep_count; n++) {
     for (uint8_t d = 0; d < 2; d++) {
@@ -761,8 +764,10 @@ void dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr) {
   dwc2_dep_t* dep = &dwc2->ep[dir == TUSB_DIR_IN ? 0 : 1][epnum];
 
   // Clear stall and reset data toggle
-  dep->ctl &= ~EPCTL_STALL;;
-  dep->ctl |= EPCTL_SD0PID_SEVNFRM;
+  // NEURO N6 LOCAL PATCH (clear halt): a transfer may be running, so the enable bits are
+  // written as 0, which the controller ignores; written back as read, they could re-arm
+  // a transfer that has just finished.
+  dep->ctl = (dep->ctl & ~(EPCTL_STALL | EPCTL_EPENA | EPCTL_EPDIS)) | EPCTL_SD0PID_SEVNFRM;
 }
 
 //--------------------------------------------------------------------
@@ -775,6 +780,7 @@ static void handle_bus_reset(uint8_t rhport) {
   dwc2_regs_t *dwc2 = DWC2_REG(rhport);
   const uint8_t ep_count =  dwc2_ep_count(dwc2);
 
+  dwc2->diepempmsk = 0; // as TinyUSB after 0.20: the transfers it served are gone
   tu_memclr(xfer_status, sizeof(xfer_status));
 
   _dcd_data.sof_en = false;

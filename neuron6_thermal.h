@@ -108,8 +108,10 @@ extern "C" {
 #define BSP_THERMAL_RESYNC_IDLE_MS      300U
 #endif
 
-/** @brief Consecutive halves with under half their packets well formed before capture
-  * restarts: after boot and the first FFC the stream can fall out of step. */
+/** @brief Halves out of step before capture restarts, with no segment completed in
+  * between: a half of only fillers neither counts nor ends the run. The halves must also
+  * hold 8 segments' worth of packets, so a small buffer needs more of them. After boot
+  * and the first FFC the stream can be out of step. */
 #ifndef BSP_THERMAL_RESYNC_BAD_HALVES
 #define BSP_THERMAL_RESYNC_BAD_HALVES   4U
 #endif
